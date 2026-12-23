@@ -54,11 +54,22 @@ pub fn get_config(app: AppHandle) -> AppConfig {
 }
 
 /// 起動時のコマンドライン引数からファイルパスを取得する
+/// （相対パスは履歴から再度開けるよう絶対パスに直す）
 #[tauri::command]
 pub fn get_startup_file() -> Option<String> {
     std::env::args()
         .skip(1)
         .find(|a| !a.starts_with('-') && std::path::Path::new(a).exists())
+        .map(to_absolute)
+}
+
+fn to_absolute(path: String) -> String {
+    if std::path::Path::new(&path).is_absolute() {
+        return path;
+    }
+    fs::canonicalize(&path)
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or(path)
 }
 
 /// 設定を保存する（ファイルを開いたとき・テーマ変更時に呼ぶ）
@@ -77,4 +88,20 @@ pub fn save_app_config(
         config.last_file = Some(file.clone());
     }
     save_config(&app, &config)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn absolute_path_is_unchanged() {
+        assert_eq!(to_absolute("/tmp/../a.md".into()), "/tmp/../a.md");
+    }
+
+    #[test]
+    fn relative_path_becomes_absolute() {
+        let expected = fs::canonicalize("Cargo.toml").unwrap();
+        assert_eq!(to_absolute("./Cargo.toml".into()), expected.to_string_lossy());
+    }
 }

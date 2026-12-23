@@ -26,6 +26,10 @@ window.addEventListener("DOMContentLoaded", async () => {
   const theme = config.last_theme || "sakura";
   await loadTheme(theme);
 
+  // 最近開いたファイルのメニューを初期化
+  // （loadMarkdownFile が最新の一覧で更新するため、必ずファイルを開く前に行う）
+  updateRecentMenu(config.recent_files || []);
+
   // コマンドライン引数で指定されたファイルを優先して開く
   const startupFile = await invoke("get_startup_file").catch(() => null);
   if (startupFile) {
@@ -33,9 +37,6 @@ window.addEventListener("DOMContentLoaded", async () => {
   } else if (config.last_file) {
     await loadMarkdownFile(config.last_file);
   }
-
-  // 最近開いたファイルのメニューを初期化
-  updateRecentMenu(config.recent_files || []);
 
   document.getElementById("btn-open").addEventListener("click", openFileDialog);
   document.getElementById("btn-print").addEventListener("click", openPrintPreview);
@@ -183,12 +184,19 @@ function updateRecentMenu(recentFiles) {
     menu.id = "recent-menu";
     document.body.appendChild(menu);
 
-    btn.addEventListener("click", (e) => {
+    btn.addEventListener("click", async (e) => {
       e.stopPropagation();
+      if (menu.classList.contains("open")) {
+        menu.classList.remove("open");
+        return;
+      }
+      // 別ウィンドウで開いたファイルも反映するため、開くたびに読み直す
+      const latest = await window.__TAURI__.core.invoke("get_config").catch(() => null);
+      if (latest?.recent_files?.length) updateRecentMenu(latest.recent_files);
       const rect = btn.getBoundingClientRect();
       menu.style.top = `${rect.bottom + 4}px`;
       menu.style.left = `${rect.left}px`;
-      menu.classList.toggle("open");
+      menu.classList.add("open");
     });
 
     document.addEventListener("click", () => menu.classList.remove("open"));
@@ -196,19 +204,34 @@ function updateRecentMenu(recentFiles) {
 
   btn.style.display = "";
 
-  menu.innerHTML = recentFiles
-    .map(
-      (p) =>
-        `<div class="recent-item" title="${p}">${p.split("/").pop()}</div>`
-    )
-    .join("");
+  menu.replaceChildren(...recentFiles.map((path) => createRecentItem(path, menu)));
+}
 
-  menu.querySelectorAll(".recent-item").forEach((el, i) => {
-    el.addEventListener("click", async () => {
-      menu.classList.remove("open");
-      await loadMarkdownFile(recentFiles[i]);
-    });
+// 同名ファイルを見分けられるよう、ファイル名の下にフォルダ名を表示する
+function createRecentItem(path, menu) {
+  const slash = path.lastIndexOf("/");
+
+  const name = document.createElement("div");
+  name.className = "recent-name";
+  name.textContent = path.slice(slash + 1);
+
+  // 長いパスは先頭側を省略する（CSSの direction: rtl）ため、bdi で文字順を保つ
+  const dir = document.createElement("div");
+  dir.className = "recent-dir";
+  const dirText = document.createElement("bdi");
+  dirText.dir = "ltr";
+  dirText.textContent = (path.slice(0, slash) || "/").replace(/^\/home\/[^/]+/, "~");
+  dir.appendChild(dirText);
+
+  const item = document.createElement("div");
+  item.className = "recent-item";
+  item.title = path;
+  item.append(name, dir);
+  item.addEventListener("click", async () => {
+    menu.classList.remove("open");
+    await loadMarkdownFile(path);
   });
+  return item;
 }
 
 // ── ファイル監視（Rust→フロントへの file_changed イベント受信）──────
